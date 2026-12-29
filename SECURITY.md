@@ -26,7 +26,8 @@ What secure mode guarantees:
   are overridden too. So no operator- or attacker-controlled program runs.
 - **Git confinement.** Only a repository rooted at `working_directory` is used
   (`GIT_CEILING_DIRECTORIES`, `GIT_WORK_TREE`, `safe.bareRepository=explicit`),
-  and `GIT_ALLOW_PROTOCOL=none` disables every transport. This requires git 2.38
+  a `.git` that redirects to another location (a `gitdir:` or `commondir` file,
+  alternates, symlinked storage) is refused, and `GIT_ALLOW_PROTOCOL=none` disables every transport. This requires git 2.38
   or later.
 - **Trusted configuration.** `MCP_SHELL_ALLOW_UNSAFE` and
   `MCP_SHELL_SEC_CONFIG_FILE` are refused from a `.env` file.
@@ -55,10 +56,6 @@ What secure mode does **not** guarantee:
   and it is absent outside Linux. Real containment comes from the deployment:
   run the provided Docker image (non-root), ideally with a read-only rootfs,
   dropped capabilities and no network, or an equivalent OS-level sandbox.
-- **A `.git` that already points elsewhere is followed.** A `gitdir:` file or an
-  `alternates` entry, as linked worktrees use, lets the git tools read that other
-  repository. The client cannot create either. Do not serve an untrusted
-  directory without checking its `.git`.
 - `run_script` executes the operator's own configured argv as-is. mcp-shell
   does not vet that argv; whatever the operator put there is what runs.
 - `MCP_SHELL_ALLOW_UNSAFE=1` disables secure mode entirely by explicit opt-in

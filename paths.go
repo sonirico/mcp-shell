@@ -8,7 +8,10 @@ import (
 	"strings"
 )
 
-var errEscapesWorkspace = errors.New("escapes the workspace")
+var (
+	errEscapesWorkspace  = errors.New("escapes the workspace")
+	errRepositoryOutside = errors.New("may point git outside the workspace")
+)
 
 type workspace struct {
 	root string
@@ -112,6 +115,48 @@ func (w *workspace) checkControlSurface(rel, abs string) error {
 	for _, seg := range strings.Split(within, string(filepath.Separator)) {
 		if strings.EqualFold(seg, ".git") || strings.EqualFold(seg, ".gitattributes") {
 			return fmt.Errorf("path %q is inside git's control surface and is not writable", rel)
+		}
+	}
+
+	return nil
+}
+
+// checkRepository refuses a repository whose .git redirects git to another
+// location: a gitdir or commondir file, alternates, or symlinked storage. Git
+// would then serve history from outside the workspace. A missing .git is left for
+// git to report.
+func (w *workspace) checkRepository() error {
+	gitDir := filepath.Join(w.root, ".git")
+	info, err := os.Lstat(gitDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf(".git %w", errRepositoryOutside)
+	}
+
+	objects := filepath.Join(gitDir, "objects")
+	for _, redirect := range []string{
+		filepath.Join(gitDir, "commondir"),
+		filepath.Join(objects, "info", "alternates"),
+	} {
+		if _, err := os.Lstat(redirect); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%s %w", redirect, errRepositoryOutside)
+		}
+	}
+
+	for _, dir := range []string{gitDir, objects, filepath.Join(objects, "pack")} {
+		entries, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		for _, entry := range entries {
+			if entry.Type()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%s %w", filepath.Join(dir, entry.Name()), errRepositoryOutside)
+			}
 		}
 	}
 

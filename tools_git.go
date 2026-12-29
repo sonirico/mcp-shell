@@ -234,6 +234,10 @@ func (t *gitTools) relPath(path string) (string, error) {
 }
 
 func (t *gitTools) run(ctx context.Context, toolName string, argv []string) (*mcp.CallToolResult, error) {
+	if err := t.ws.checkRepository(); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
 	result, err := t.executor.run(ctx, argv, false)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil

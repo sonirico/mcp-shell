@@ -221,6 +221,48 @@ func TestGitTools_confinement(t *testing.T) {
 		assert.NotContains(t, resultText(t, res), "secret.txt")
 	})
 
+	for name, redirect := range map[string]func(t *testing.T, ws, other *workspace){
+		"gitdir file": func(t *testing.T, ws, other *workspace) {
+			require.NoError(t, os.RemoveAll(filepath.Join(ws.root, ".git")))
+			newTestFile(t, filepath.Join(ws.root, ".git"), "gitdir: "+filepath.Join(other.root, ".git")+"\n")
+		},
+		"symlinked git dir": func(t *testing.T, ws, other *workspace) {
+			require.NoError(t, os.RemoveAll(filepath.Join(ws.root, ".git")))
+			require.NoError(t, os.Symlink(filepath.Join(other.root, ".git"), filepath.Join(ws.root, ".git")))
+		},
+		"commondir file": func(t *testing.T, ws, other *workspace) {
+			newTestFile(t, filepath.Join(ws.root, ".git", "commondir"), filepath.Join(other.root, ".git")+"\n")
+		},
+		"alternates file": func(t *testing.T, ws, other *workspace) {
+			newTestFile(t, filepath.Join(ws.root, ".git", "objects", "info", "alternates"), filepath.Join(other.root, ".git", "objects")+"\n")
+		},
+		"symlinked objects": func(t *testing.T, ws, other *workspace) {
+			require.NoError(t, os.RemoveAll(filepath.Join(ws.root, ".git", "objects")))
+			require.NoError(t, os.Symlink(filepath.Join(other.root, ".git", "objects"), filepath.Join(ws.root, ".git", "objects")))
+		},
+		"symlinked pack directory": func(t *testing.T, ws, other *workspace) {
+			gitOutput(t, other, "repack", "-adq")
+			pack := filepath.Join("objects", "pack")
+			require.NoError(t, os.RemoveAll(filepath.Join(ws.root, ".git", pack)))
+			require.NoError(t, os.Symlink(filepath.Join(other.root, ".git", pack), filepath.Join(ws.root, ".git", pack)))
+		},
+	} {
+		t.Run("another repository is not read through a "+name, func(t *testing.T) {
+			t.Parallel()
+			ws, other := newTestRepo(t), newTestRepo(t)
+			newTestFile(t, filepath.Join(other.root, "secret.txt"), "secret\n")
+			gitOutput(t, other, "add", ".")
+			gitOutput(t, other, "commit", "-qm", "secret")
+			blob := gitOutput(t, other, "rev-parse", "HEAD:secret.txt")
+			redirect(t, ws, other)
+			s := newTestWorkspaceServer(t, ws)
+
+			res := callTool(t, s, "git_show", map[string]any{"ref": blob})
+
+			requireErrorText(t, res, "outside the workspace")
+		})
+	}
+
 	for name, newTestRoot := range map[string]func(*testing.T) *workspace{
 		"git_diff does not compare files by path in a repository":      newTestRepo,
 		"git_diff does not compare files by path outside a repository": newTestWorkspace,

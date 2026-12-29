@@ -146,7 +146,8 @@ network tools; push, fetch and clone are not offered.
 
 The git tools work on a repository whose root is `working_directory`. A
 repository in a parent directory is not used, because its history holds files
-from outside the workspace. `git_commit` uses the identity of the repository, or
+from outside the workspace. For the same reason, linked worktrees, submodule
+checkouts and shared clones are refused as `working_directory`. `git_commit` uses the identity of the repository, or
 else your global `user.name` and `user.email`, and never signs the commit.
 
 **Unrestricted mode**: `shell_exec` exists only with `MCP_SHELL_ALLOW_UNSAFE=1`, runs the command through `bash -c` with no validation, by design, and it is the only tool registered in that mode.
