@@ -49,17 +49,7 @@ run:
 	CGO_ENABLED=0 go run -ldflags "-X main.version=$(VERSION) -s -w" .
 
 run-secure:
-	@echo 'security:' > .temp-config.yaml
-	@echo '  enabled: true' >> .temp-config.yaml
-	@echo '  allowed_commands: [ls, cat, grep, find, echo, pwd]' >> .temp-config.yaml
-	@echo '  blocked_commands: [rm -rf, sudo, chmod 777]' >> .temp-config.yaml
-	@echo '  blocked_patterns: ["rm\\s+.*-rf.*", "sudo\\s+.*"]' >> .temp-config.yaml
-	@echo '  max_execution_time: 30s' >> .temp-config.yaml
-	@echo '  working_directory: /tmp/mcp-workspace' >> .temp-config.yaml
-	@echo '  max_output_size: 1048576' >> .temp-config.yaml
-	@echo '  audit_log: true' >> .temp-config.yaml
-	CGO_ENABLED=0 MCP_SHELL_SEC_CONFIG_FILE=.temp-config.yaml go run -ldflags "-X main.version=$(VERSION) -s -w" .
-	@rm -f .temp-config.yaml
+	CGO_ENABLED=0 MCP_SHELL_SEC_CONFIG_FILE=security.yaml go run -ldflags "-X main.version=$(VERSION) -s -w" .
 
 fmt:
 	gofmt -w .
