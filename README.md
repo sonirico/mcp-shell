@@ -62,6 +62,10 @@ security:
   # default.
   writes_enabled: false
 
+  # Linux only: run git and scripts under Landlock, which denies writes outside
+  # working_directory and TCP connections. Kernels without it run unconfined.
+  sandbox: true
+
   # Operator-defined scripts exposed through the run_script tool. The client
   # picks a name; the argv is yours and cannot be altered.
   # scripts:
@@ -140,6 +144,12 @@ followed); anything outside it is rejected. Git paths and refs are passed
 positionally and validated: a ref starting with `-` is rejected. There are no
 network tools; push, fetch and clone are not offered.
 
+The git tools work on a repository whose root is `working_directory`. A
+repository in a parent directory is not used, because its history holds files
+from outside the workspace. For the same reason, linked worktrees, submodule
+checkouts and shared clones are refused as `working_directory`. `git_commit` uses the identity of the repository, or
+else your global `user.name` and `user.email`, and never signs the commit.
+
 **Unrestricted mode**: `shell_exec` exists only with `MCP_SHELL_ALLOW_UNSAFE=1`, runs the command through `bash -c` with no validation, by design, and it is the only tool registered in that mode.
 
 ---
@@ -153,7 +163,11 @@ network tools; push, fetch and clone are not offered.
 | `MCP_SHELL_SERVER_NAME` | Server name (default: "mcp-shell 🐚") |
 | `MCP_SHELL_LOG_LEVEL` | debug, info, warn, error, fatal |
 | `MCP_SHELL_LOG_FORMAT` | json, console |
-| `MCP_SHELL_LOG_OUTPUT` | stdout, stderr, file |
+
+Logs always go to stderr: stdout carries the MCP protocol. A `.env` in the
+current directory can set the server name and the log variables.
+`MCP_SHELL_SEC_CONFIG_FILE` and `MCP_SHELL_ALLOW_UNSAFE` are refused there; set
+them in the server's environment.
 
 ---
 
@@ -179,7 +193,9 @@ make release            # binary + docker image
   `--end-of-options`, and a ref starting with `-` is rejected. Git runs with
   `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `core.fsmonitor`,
   `core.pager` and `core.hooksPath` neutralised, and `--no-ext-diff
-  --no-textconv` on log/diff/show/blame.
+  --no-textconv` on log/diff/show/blame. Filter, merge, hook and gpg programs
+  configured by the repository or its submodules are overridden, and every
+  transport is disabled. Requires git 2.38 or later.
 - **Minimal environment**: child processes get only `PATH`, `HOME` and `LANG`,
   never the server's own environment or `.env` secrets.
 - **Writes and scripts are opt-in**: `writes_enabled: true` exposes the

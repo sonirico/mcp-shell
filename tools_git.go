@@ -234,6 +234,10 @@ func (t *gitTools) relPath(path string) (string, error) {
 }
 
 func (t *gitTools) run(ctx context.Context, toolName string, argv []string) (*mcp.CallToolResult, error) {
+	if err := t.ws.checkRepository(); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
 	result, err := t.executor.run(ctx, argv, false)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
@@ -317,6 +321,11 @@ func (t *gitTools) gitDiff(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 		}
 	}
 
+	// Outside a repository git diff compares arbitrary files by path.
+	if res, err := t.run(ctx, "git_diff", []string{"git", "rev-parse", "--git-dir"}); err != nil || res.IsError {
+		return res, err
+	}
+
 	argv := []string{"git", "diff", "--no-color"}
 	if statOnly {
 		argv = append(argv, "--stat")
@@ -333,12 +342,14 @@ func (t *gitTools) gitDiff(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 			argv = append(argv, refTo)
 		}
 	}
+	// The separator is always present so git never reads a ref as a file path.
+	argv = append(argv, "--")
 	if path != "" {
 		rel, err := t.relPath(path)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		argv = append(argv, "--", rel)
+		argv = append(argv, rel)
 	}
 
 	return t.run(ctx, "git_diff", argv)

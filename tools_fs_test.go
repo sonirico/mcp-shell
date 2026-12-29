@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -963,5 +964,85 @@ func TestIsBinary(t *testing.T) {
 		data := bytes.Repeat([]byte("a"), binarySniffLen+100)
 
 		assert.False(t, isBinary(data))
+	})
+}
+
+func TestFSTools_symlinks(t *testing.T) {
+	t.Parallel()
+
+	newTestSymlinkServer := func(t *testing.T) (*server.MCPServer, *workspace) {
+		t.Helper()
+		s, ws := newTestFSServer(t, true)
+		outside := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("l1 secret\n"), 0o644))
+		require.NoError(t, os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(ws.root, "outfile.txt")))
+		require.NoError(t, os.Symlink(outside, filepath.Join(ws.root, "outdir")))
+		require.NoError(t, os.Symlink("a.txt", filepath.Join(ws.root, "infile.txt")))
+		return s, ws
+	}
+
+	t.Run("grep reads only links that stay inside", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newTestSymlinkServer(t)
+
+		res := callTool(t, s, "grep", map[string]any{"pattern": "l1"})
+
+		assert.Equal(t, "a.txt:1:l1\ninfile.txt:1:l1", resultText(t, res))
+	})
+
+	t.Run("glob lists only links that stay inside", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newTestSymlinkServer(t)
+
+		res := callTool(t, s, "glob", map[string]any{"pattern": "{*,outdir/*}.txt"})
+
+		assert.ElementsMatch(t, []string{"a.txt", "infile.txt"}, strings.Split(resultText(t, res), "\n"))
+	})
+
+	t.Run("delete removes the link and keeps its target", func(t *testing.T) {
+		t.Parallel()
+		s, ws := newTestSymlinkServer(t)
+
+		res := callTool(t, s, "delete", map[string]any{"path": "infile.txt"})
+
+		assert.Equal(t, "deleted infile.txt", resultText(t, res))
+		assert.FileExists(t, filepath.Join(ws.root, "a.txt"))
+		_, err := os.Lstat(filepath.Join(ws.root, "infile.txt"))
+		assert.ErrorIs(t, err, os.ErrNotExist)
+	})
+
+	t.Run("move renames the link and keeps its target", func(t *testing.T) {
+		t.Parallel()
+		s, ws := newTestSymlinkServer(t)
+
+		res := callTool(t, s, "move", map[string]any{"from": "infile.txt", "to": "renamed.txt"})
+
+		assert.Equal(t, "moved infile.txt to renamed.txt", resultText(t, res))
+		assert.FileExists(t, filepath.Join(ws.root, "a.txt"))
+		target, err := os.Readlink(filepath.Join(ws.root, "renamed.txt"))
+		require.NoError(t, err)
+		assert.Equal(t, "a.txt", target)
+	})
+}
+
+func TestFSTools_outOfRangeNumbers(t *testing.T) {
+	t.Parallel()
+
+	t.Run("glob negative max_results is rejected", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newTestFSServer(t, false)
+
+		res := callTool(t, s, "glob", map[string]any{"pattern": "*", "max_results": -1})
+
+		requireErrorText(t, res, "max_results cannot be negative")
+	})
+
+	t.Run("read_file huge limit reads to the end", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newTestFSServer(t, false)
+
+		res := callTool(t, s, "read_file", map[string]any{"path": "a.txt", "offset": 3, "limit": math.MaxInt})
+
+		assert.Equal(t, "     3\tl3", resultText(t, res))
 	})
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -224,13 +225,9 @@ func (t *fsTools) readFile(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 		if start > len(lines) {
 			start = len(lines)
 		}
-		if limit > 0 {
+		end = len(lines)
+		if limit > 0 && limit < end-start {
 			end = start + limit
-			if end > len(lines) {
-				end = len(lines)
-			}
-		} else {
-			end = len(lines)
 		}
 	}
 
@@ -317,6 +314,9 @@ func (t *fsTools) glob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 	path := req.GetString("path", ".")
 	newerThan := req.GetString("newer_than", "")
 	maxResults := req.GetInt("max_results", 500)
+	if maxResults < 0 {
+		return mcp.NewToolResultError("max_results cannot be negative"), nil
+	}
 
 	base, err := t.ws.resolve(path)
 	if err != nil {
@@ -346,7 +346,14 @@ func (t *fsTools) glob(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 		if isUnderGit(m) {
 			continue
 		}
-		info, err := os.Stat(filepath.Join(base, m))
+		abs, err := t.ws.resolve(filepath.Join(base, m))
+		if errors.Is(err, errEscapesWorkspace) {
+			continue
+		}
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		info, err := os.Stat(abs)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -426,6 +433,10 @@ func (t *fsTools) grep(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 			if !matched {
 				return nil
 			}
+		}
+
+		if !d.Type().IsRegular() && !t.isFileInWorkspace(p) {
+			return nil
 		}
 
 		data, err := os.ReadFile(p)
@@ -743,11 +754,11 @@ func (t *fsTools) move(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
-	absFrom, err := t.ws.resolveForWrite(from)
+	absFrom, err := t.ws.resolveEntryForWrite(from)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	absTo, err := t.ws.resolveForWrite(to)
+	absTo, err := t.ws.resolveEntryForWrite(to)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
@@ -774,7 +785,7 @@ func (t *fsTools) deletePath(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	}
 	recursive := req.GetBool("recursive", false)
 
-	abs, err := t.ws.resolveForWrite(path)
+	abs, err := t.ws.resolveEntryForWrite(path)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
@@ -798,6 +809,17 @@ func (t *fsTools) deletePath(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	}
 
 	return mcp.NewToolResultText("deleted " + rel), nil
+}
+
+// isFileInWorkspace reports whether p, once its symlinks are followed, is a
+// regular file inside the workspace.
+func (t *fsTools) isFileInWorkspace(p string) bool {
+	abs, err := t.ws.resolve(p)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(abs)
+	return err == nil && info.Mode().IsRegular()
 }
 
 func isBinary(data []byte) bool {
