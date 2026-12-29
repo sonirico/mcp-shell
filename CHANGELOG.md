@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.2.0](https://github.com/sonirico/mcp-shell/compare/v1.1.1...v1.2.0) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* refuse a .git that redirects outside the workspace
+* enforce workspace confinement and stop repo-configured programs
+
+### Bug Fixes
+
+* enforce workspace confinement and stop repo-configured programs ([08823bb](https://github.com/sonirico/mcp-shell/commit/08823bbd3cc592dfb7159c5ea33d863ca8f06753))
+* refuse a .git that redirects outside the workspace ([63ca7f1](https://github.com/sonirico/mcp-shell/commit/63ca7f1da32e90f5205d90fe7160cc6dbb67a1c6))
+* run tool calls one at a time ([7841cf6](https://github.com/sonirico/mcp-shell/commit/7841cf6e142f30e26782c988236170edffd5ff7f))
+
+
+### Miscellaneous Chores
+
+* release 1.2.0 ([9d2e596](https://github.com/sonirico/mcp-shell/commit/9d2e596bbfc02daa1a77d858653ddc1e7ee84a09))
+
 ## [1.1.1](https://github.com/sonirico/mcp-shell/compare/v1.1.0...v1.1.1) (2026-09-25)
 
 
