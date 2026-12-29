@@ -37,7 +37,6 @@ type ServerConfig struct {
 type LoggingConfig struct {
 	Level  string
 	Format string
-	Output string
 }
 
 // newDefaultSecurityConfig returns the built-in secure defaults applied when no
@@ -58,7 +57,9 @@ func newDefaultSecurityConfig() SecurityConfig {
 }
 
 func loadConfig() (*Config, error) {
-	_ = godotenv.Load()
+	if err := loadDotEnv(); err != nil {
+		return nil, fmt.Errorf("failed to load .env: %w", err)
+	}
 
 	security := newDefaultSecurityConfig()
 	// Unrestricted mode requires affirmative opt-in, never silence.
@@ -75,7 +76,6 @@ func loadConfig() (*Config, error) {
 		Logging: LoggingConfig{
 			Level:  getEnv("MCP_SHELL_LOG_LEVEL", "info"),
 			Format: getEnv("MCP_SHELL_LOG_FORMAT", "console"),
-			Output: getEnv("MCP_SHELL_LOG_OUTPUT", "stderr"),
 		},
 	}
 
@@ -98,6 +98,30 @@ func loadConfig() (*Config, error) {
 	}
 
 	return config, nil
+}
+
+// loadDotEnv applies the server settings of a .env in the current directory. The
+// security ones are refused: the directory may be the workspace itself or an
+// untrusted checkout, so only the real environment decides the security policy.
+func loadDotEnv() error {
+	values, err := godotenv.Read()
+	if err != nil {
+		return nil // missing or malformed: nothing is applied, so the defaults hold
+	}
+
+	for _, key := range []string{"MCP_SHELL_ALLOW_UNSAFE", "MCP_SHELL_SEC_CONFIG_FILE"} {
+		if _, present := values[key]; present && os.Getenv(key) == "" {
+			return fmt.Errorf("%s is not accepted from .env: set it in the server's environment", key)
+		}
+	}
+	for _, key := range []string{"MCP_SHELL_SERVER_NAME", "MCP_SHELL_LOG_LEVEL", "MCP_SHELL_LOG_FORMAT"} {
+		if value, present := values[key]; present && os.Getenv(key) == "" {
+			if err := os.Setenv(key, value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // removedSecurityKeys are keys that used to configure the pre-1.0.0 shell_exec

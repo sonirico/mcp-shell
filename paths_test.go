@@ -196,3 +196,47 @@ func TestResolveSymlinks_nonexistentAncestorsToRoot(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "/definitely-nonexistent-xyz-mcpshell/foo/bar", got)
 }
+
+func TestWorkspace_resolveEntryForWrite(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name    string
+		rel     string
+		want    string
+		wantErr string
+	}
+
+	cases := []testCase{
+		{name: "plain file", rel: "a.txt", want: "a.txt"},
+		{name: "symlink is not followed", rel: "link", want: "link"},
+		{name: "workspace root", rel: ".", want: "."},
+		{name: "dot-dot back to the root", rel: "sub/..", want: "."},
+		{name: "parent traversal escapes", rel: "../x", wantErr: "escapes"},
+		{name: "entry behind an escaping directory symlink", rel: "out/x", wantErr: "escapes"},
+		{name: "git dir refused", rel: ".git", wantErr: "git's control surface"},
+		{name: "git dir behind a symlink refused", rel: "gitlink/config", wantErr: "git's control surface"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ws := newTestWorkspace(t)
+			require.NoError(t, os.Mkdir(filepath.Join(ws.root, "sub"), 0o755))
+			require.NoError(t, os.Mkdir(filepath.Join(ws.root, ".git"), 0o755))
+			require.NoError(t, os.Symlink("sub", filepath.Join(ws.root, "link")))
+			require.NoError(t, os.Symlink(".git", filepath.Join(ws.root, "gitlink")))
+			require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(ws.root, "out")))
+
+			got, err := ws.resolveEntryForWrite(tc.rel)
+
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join(ws.root, tc.want), got)
+		})
+	}
+}

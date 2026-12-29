@@ -114,3 +114,28 @@ func TestScriptTools(t *testing.T) {
 		assert.Contains(t, tool.Tool.Description, "fail, ok")
 	})
 }
+
+func TestScriptTools_timeoutStopsDescendants(t *testing.T) {
+	t.Parallel()
+
+	for name, script := range map[string]string{
+		"while the script waits":     "sleep 20 & wait",
+		"after the script has ended": "sleep 20 &",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			executor := newCommandExecutor(SecurityConfig{
+				Enabled:          true,
+				WorkingDirectory: t.TempDir(),
+				MaxExecutionTime: 300 * time.Millisecond,
+			}, zerolog.Nop())
+			s := server.NewMCPServer("t", "0")
+			newScriptTools(map[string][]string{"bg": {"sh", "-c", script}}, executor, zerolog.Nop()).register(s)
+
+			start := time.Now()
+			callTool(t, s, "run_script", map[string]any{"name": "bg"})
+
+			assert.Less(t, time.Since(start), 10*time.Second)
+		})
+	}
+}

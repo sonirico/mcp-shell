@@ -14,13 +14,17 @@ security:
   working_directory: "/tmp"
   run_as_user: ""  # Leave empty to run as current user
 
-  # Logging
+  # Log every tool call with its arguments, except file contents
   audit_log: true
 
   # Expose file and git write tools (write_file, edit_file, mkdir, move,
   # delete, git_add, git_commit, git_switch, git_restore, git_stash). Off by
   # default.
   writes_enabled: false
+
+  # Linux only: run git and scripts under Landlock, which denies writes outside
+  # working_directory and TCP connections. Kernels without it run unconfined.
+  sandbox: true
 
   # Operator-defined scripts exposed through the run_script tool. The client
   # picks a name; the argv is yours and cannot be altered.

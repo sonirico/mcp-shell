@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -123,5 +127,52 @@ func TestRun(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("run() did not return after stdin closed")
 		}
+	})
+}
+
+func TestNewServer(t *testing.T) {
+	// Not parallel: other tests change the process-wide zerolog level.
+	level := zerolog.GlobalLevel()
+	zerolog.SetGlobalLevel(zerolog.InfoLevel)
+	t.Cleanup(func() { zerolog.SetGlobalLevel(level) })
+
+	newTestCall := func(t *testing.T, cfg *Config, logger zerolog.Logger, handler server.ToolHandlerFunc) string {
+		t.Helper()
+		s := newServer(cfg, logger)
+		s.AddTool(mcp.NewTool("probe"), handler)
+		response := s.HandleMessage(context.Background(), json.RawMessage(
+			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"probe","arguments":{"path":"a.txt","content":"file body"}}}`,
+		))
+		encoded, err := json.Marshal(response)
+		require.NoError(t, err)
+		return string(encoded)
+	}
+	succeed := func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return mcp.NewToolResultText("ok"), nil
+	}
+
+	t.Run("a panicking tool still answers the client", func(t *testing.T) {
+		response := newTestCall(t, &Config{}, zerolog.Nop(),
+			func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) { panic("boom") })
+
+		assert.Contains(t, response, "boom")
+	})
+
+	t.Run("audit_log records the call without file contents", func(t *testing.T) {
+		var logs bytes.Buffer
+
+		newTestCall(t, &Config{Security: SecurityConfig{AuditLog: true}}, zerolog.New(&logs), succeed)
+
+		assert.Contains(t, logs.String(), `"tool":"probe"`)
+		assert.Contains(t, logs.String(), "a.txt")
+		assert.NotContains(t, logs.String(), "file body")
+	})
+
+	t.Run("audit_log false records nothing", func(t *testing.T) {
+		var logs bytes.Buffer
+
+		newTestCall(t, &Config{}, zerolog.New(&logs), succeed)
+
+		assert.Empty(t, logs.String())
 	})
 }

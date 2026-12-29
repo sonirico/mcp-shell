@@ -1,11 +1,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+var errEscapesWorkspace = errors.New("escapes the workspace")
 
 type workspace struct {
 	root string
@@ -47,7 +50,7 @@ func (w *workspace) resolve(rel string) (string, error) {
 	}
 
 	if resolved != w.root && !strings.HasPrefix(resolved, w.root+string(filepath.Separator)) {
-		return "", fmt.Errorf("path %q escapes the workspace", rel)
+		return "", fmt.Errorf("path %q %w", rel, errEscapesWorkspace)
 	}
 
 	return resolved, nil
@@ -68,18 +71,51 @@ func (w *workspace) resolveForWrite(rel string) (string, error) {
 		return "", err
 	}
 
-	within, err := filepath.Rel(w.root, abs)
+	if err := w.checkControlSurface(rel, abs); err != nil {
+		return "", err
+	}
+
+	return abs, nil
+}
+
+// resolveEntryForWrite is resolveForWrite for the directory entry itself: a
+// symlink in the last component is not followed, so delete and move act on the
+// link instead of its target.
+func (w *workspace) resolveEntryForWrite(rel string) (string, error) {
+	entry := filepath.Clean(rel)
+	if !filepath.IsAbs(rel) {
+		entry = filepath.Join(w.root, rel)
+	}
+	if entry == w.root {
+		return w.root, nil
+	}
+
+	parent, err := w.resolve(filepath.Dir(entry))
 	if err != nil {
 		return "", err
+	}
+	abs := filepath.Join(parent, filepath.Base(entry))
+
+	if err := w.checkControlSurface(rel, abs); err != nil {
+		return "", err
+	}
+
+	return abs, nil
+}
+
+func (w *workspace) checkControlSurface(rel, abs string) error {
+	within, err := filepath.Rel(w.root, abs)
+	if err != nil {
+		return err
 	}
 
 	for _, seg := range strings.Split(within, string(filepath.Separator)) {
 		if strings.EqualFold(seg, ".git") || strings.EqualFold(seg, ".gitattributes") {
-			return "", fmt.Errorf("path %q is inside git's control surface and is not writable", rel)
+			return fmt.Errorf("path %q is inside git's control surface and is not writable", rel)
 		}
 	}
 
-	return abs, nil
+	return nil
 }
 
 func resolveSymlinks(candidate string) (string, error) {

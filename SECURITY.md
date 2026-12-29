@@ -20,8 +20,16 @@ What secure mode guarantees:
   `--end-of-options`, and a ref starting with `-` is rejected outright. Git
   runs with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`,
   `-c core.fsmonitor=false -c core.pager=cat -c core.hooksPath=/dev/null`, and
-  `--no-ext-diff --no-textconv` on `log`/`diff`/`show`/`blame`, so no
-  operator- or attacker-controlled hook, pager, or external diff driver runs.
+  `--no-ext-diff --no-textconv` on `log`/`diff`/`show`/`blame`. Before each
+  command the server lists the filter, merge and hook programs configured by the
+  repository and its checked-out submodules, and overrides each one; gpg programs
+  are overridden too. So no operator- or attacker-controlled program runs.
+- **Git confinement.** Only a repository rooted at `working_directory` is used
+  (`GIT_CEILING_DIRECTORIES`, `GIT_WORK_TREE`, `safe.bareRepository=explicit`),
+  and `GIT_ALLOW_PROTOCOL=none` disables every transport. This requires git 2.38
+  or later.
+- **Trusted configuration.** `MCP_SHELL_ALLOW_UNSAFE` and
+  `MCP_SHELL_SEC_CONFIG_FILE` are refused from a `.env` file.
 - **Minimal environment.** Child processes (git and `run_script` alike) get
   only `PATH`, `HOME` and `LANG` - never the server's own environment or any
   `.env` loaded at startup, so a tool cannot recover secrets held by the
@@ -34,14 +42,23 @@ What secure mode guarantees:
 - **Scripts are gated and operator-defined.** `run_script` is only registered
   when the operator's `scripts` map is non-empty. The client picks a script by
   name; it cannot alter or extend the argv the operator configured for it.
-- **Output is capped.** Tool output is truncated to `max_output_size`.
+- **Output is capped.** File tools truncate their output to `max_output_size`.
+  Git tools and scripts are stopped and return an error when they exceed it.
+- **Children are sandboxed on Linux.** With `sandbox: true` (the default), git and
+  scripts run under Landlock: no writes outside `working_directory` and no TCP.
+  This is best effort: other platforms and kernels without Landlock run them
+  unconfined.
 
 What secure mode does **not** guarantee:
 
-- It is not an OS sandbox. It does not confine filesystem, network or resource
-  usage of a command once it runs. Real containment comes from the deployment:
+- It is not a full OS sandbox. Landlock does not confine reads or resource usage,
+  and it is absent outside Linux. Real containment comes from the deployment:
   run the provided Docker image (non-root), ideally with a read-only rootfs,
   dropped capabilities and no network, or an equivalent OS-level sandbox.
+- **A `.git` that already points elsewhere is followed.** A `gitdir:` file or an
+  `alternates` entry, as linked worktrees use, lets the git tools read that other
+  repository. The client cannot create either. Do not serve an untrusted
+  directory without checking its `.git`.
 - `run_script` executes the operator's own configured argv as-is. mcp-shell
   does not vet that argv; whatever the operator put there is what runs.
 - `MCP_SHELL_ALLOW_UNSAFE=1` disables secure mode entirely by explicit opt-in

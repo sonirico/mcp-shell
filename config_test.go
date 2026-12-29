@@ -26,7 +26,6 @@ func TestLoadConfig_defaults(t *testing.T) {
 	assert.Equal(t, "mcp-shell 🐚", config.Server.Name)
 	assert.Equal(t, "info", config.Logging.Level)
 	assert.Equal(t, "console", config.Logging.Format)
-	assert.Equal(t, "stderr", config.Logging.Output)
 }
 
 func TestLoadConfig_allowUnsafeOptOut(t *testing.T) {
@@ -45,7 +44,6 @@ func TestLoadConfig_environment_variables(t *testing.T) {
 	t.Setenv("MCP_SHELL_SERVER_NAME", "test-server")
 	t.Setenv("MCP_SHELL_LOG_LEVEL", "debug")
 	t.Setenv("MCP_SHELL_LOG_FORMAT", "json")
-	t.Setenv("MCP_SHELL_LOG_OUTPUT", "stdout")
 
 	config, err := loadConfig()
 	require.NoError(t, err)
@@ -53,7 +51,6 @@ func TestLoadConfig_environment_variables(t *testing.T) {
 	assert.Equal(t, "test-server", config.Server.Name)
 	assert.Equal(t, "debug", config.Logging.Level)
 	assert.Equal(t, "json", config.Logging.Format)
-	assert.Equal(t, "stdout", config.Logging.Output)
 }
 
 func TestLoadSecurityFromFile(t *testing.T) {
@@ -400,5 +397,53 @@ func TestGetEnv_functions(t *testing.T) {
 		// Test with non-existing variable
 		value = getIntEnv("NON_EXISTING_INT", 50)
 		assert.Equal(t, 50, value)
+	})
+}
+
+func TestLoadConfig_dotEnv(t *testing.T) {
+	newTestDotEnv := func(t *testing.T, content string) {
+		t.Helper()
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".env"), []byte(content), 0o644))
+		t.Chdir(dir)
+		for _, key := range []string{"MCP_SHELL_ALLOW_UNSAFE", "MCP_SHELL_SEC_CONFIG_FILE", "MCP_SHELL_SERVER_NAME"} {
+			t.Setenv(key, "")
+			require.NoError(t, os.Unsetenv(key))
+		}
+	}
+
+	t.Run("cannot disable secure mode", func(t *testing.T) {
+		newTestDotEnv(t, "MCP_SHELL_ALLOW_UNSAFE=1\n")
+
+		_, err := loadConfig()
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "MCP_SHELL_ALLOW_UNSAFE is not accepted from .env")
+	})
+
+	t.Run("cannot choose the security config", func(t *testing.T) {
+		newTestDotEnv(t, "MCP_SHELL_SEC_CONFIG_FILE=evil.yaml\n")
+
+		_, err := loadConfig()
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "MCP_SHELL_SEC_CONFIG_FILE is not accepted from .env")
+	})
+
+	t.Run("malformed file does not prevent startup", func(t *testing.T) {
+		newTestDotEnv(t, "not a valid line\n")
+
+		_, err := loadConfig()
+
+		require.NoError(t, err)
+	})
+
+	t.Run("still sets the server name", func(t *testing.T) {
+		newTestDotEnv(t, "MCP_SHELL_SERVER_NAME=from-dotenv\n")
+
+		config, err := loadConfig()
+
+		require.NoError(t, err)
+		assert.Equal(t, "from-dotenv", config.Server.Name)
 	})
 }

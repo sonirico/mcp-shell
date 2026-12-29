@@ -21,44 +21,28 @@ func TestNewLogger(t *testing.T) {
 		cfg  LoggingConfig
 	}{
 		{
-			name: "json format, stdout output, valid level",
-			cfg:  LoggingConfig{Level: "info", Format: "json", Output: "stdout"},
+			name: "json format, valid level",
+			cfg:  LoggingConfig{Level: "debug", Format: "json"},
 		},
 		{
-			name: "json format, stderr output, valid level",
-			cfg:  LoggingConfig{Level: "debug", Format: "json", Output: "stderr"},
-		},
-		{
-			name: "console format, stdout output, valid level",
-			cfg:  LoggingConfig{Level: "warn", Format: "console", Output: "stdout"},
-		},
-		{
-			name: "console format, file output falls back to stderr",
-			cfg:  LoggingConfig{Level: "error", Format: "console", Output: "file"},
+			name: "console format, valid level",
+			cfg:  LoggingConfig{Level: "warn", Format: "console"},
 		},
 		{
 			name: "unknown format falls back to console",
-			cfg:  LoggingConfig{Level: "info", Format: "unknown-format", Output: "stdout"},
-		},
-		{
-			name: "unknown output falls back to stderr",
-			cfg:  LoggingConfig{Level: "info", Format: "json", Output: "unknown-output"},
+			cfg:  LoggingConfig{Level: "info", Format: "unknown-format"},
 		},
 		{
 			name: "empty format falls back to console",
-			cfg:  LoggingConfig{Level: "info", Format: "", Output: "stdout"},
-		},
-		{
-			name: "empty output falls back to stderr",
-			cfg:  LoggingConfig{Level: "info", Format: "json", Output: ""},
+			cfg:  LoggingConfig{Level: "info", Format: ""},
 		},
 		{
 			name: "invalid level falls back to info without erroring",
-			cfg:  LoggingConfig{Level: "not-a-real-level", Format: "json", Output: "stdout"},
+			cfg:  LoggingConfig{Level: "not-a-real-level", Format: "json"},
 		},
 		{
 			name: "empty level parses as NoLevel without erroring",
-			cfg:  LoggingConfig{Level: "", Format: "console", Output: "stderr"},
+			cfg:  LoggingConfig{Level: "", Format: "console"},
 		},
 	}
 
@@ -83,21 +67,21 @@ func TestNewLogger(t *testing.T) {
 	}
 }
 
-func TestNewLogger_WritesJSONToConfiguredOutput(t *testing.T) {
-	// Not parallel: this test swaps the process-wide os.Stdout to observe
+func TestNewLogger_WritesJSONToStderr(t *testing.T) {
+	// Not parallel: this test swaps the process-wide os.Stderr to observe
 	// what newLogger actually writes, which would race with sibling tests
-	// that also invoke newLogger with Output "stdout".
+	// that also invoke newLogger.
 
 	// Arrange
-	origStdout := os.Stdout
+	origStderr := os.Stderr
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
-	os.Stdout = w
+	os.Stderr = w
 	defer func() {
-		os.Stdout = origStdout
+		os.Stderr = origStderr
 	}()
 
-	cfg := LoggingConfig{Level: "info", Format: "json", Output: "stdout"}
+	cfg := LoggingConfig{Level: "info", Format: "json"}
 
 	// Act
 	logger, err := newLogger(cfg)
@@ -105,7 +89,7 @@ func TestNewLogger_WritesJSONToConfiguredOutput(t *testing.T) {
 	logger.Info().Str("key", "value").Msg("hello json")
 
 	require.NoError(t, w.Close())
-	os.Stdout = origStdout
+	os.Stderr = origStderr
 
 	out, readErr := io.ReadAll(r)
 	require.NoError(t, readErr)
@@ -120,7 +104,7 @@ func TestNewLogger_WritesJSONToConfiguredOutput(t *testing.T) {
 	assert.Equal(t, "info", decoded["level"])
 }
 
-func TestNewLogger_WritesConsoleToConfiguredOutput(t *testing.T) {
+func TestNewLogger_WritesConsoleToStderr(t *testing.T) {
 	// Not parallel: swaps process-wide os.Stderr, same rationale as above.
 
 	// Arrange
@@ -132,7 +116,7 @@ func TestNewLogger_WritesConsoleToConfiguredOutput(t *testing.T) {
 		os.Stderr = origStderr
 	}()
 
-	cfg := LoggingConfig{Level: "info", Format: "console", Output: "stderr"}
+	cfg := LoggingConfig{Level: "info", Format: "console"}
 
 	// Act
 	logger, err := newLogger(cfg)
@@ -185,7 +169,7 @@ func TestNewLogger_SetsGlobalLevel(t *testing.T) {
 
 	for _, tt := range tests {
 		// Arrange
-		cfg := LoggingConfig{Level: tt.level, Format: "json", Output: "stderr"}
+		cfg := LoggingConfig{Level: tt.level, Format: "json"}
 
 		// Act
 		_, err := newLogger(cfg)

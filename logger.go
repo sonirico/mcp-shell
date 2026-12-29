@@ -1,7 +1,6 @@
 package main
 
 import (
-	"io"
 	"os"
 	"strings"
 
@@ -15,17 +14,8 @@ func newLogger(cfg LoggingConfig) (zerolog.Logger, error) {
 	}
 	zerolog.SetGlobalLevel(level)
 
-	var output io.Writer
-	switch cfg.Output {
-	case "stdout":
-		output = os.Stdout
-	case "stderr":
-		output = os.Stderr
-	case "file":
-		output = os.Stderr
-	default:
-		output = os.Stderr
-	}
+	// stdout carries the MCP protocol, so logs only ever go to stderr.
+	output := os.Stderr
 
 	var logger zerolog.Logger
 	switch cfg.Format {

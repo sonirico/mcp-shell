@@ -13,10 +13,8 @@ var version = "dev"
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == sandboxArg {
-		if err := runSandboxShim(); err != nil {
-			fmt.Fprintf(os.Stderr, "sandbox: %v\n", err)
-			os.Exit(127)
-		}
+		fmt.Fprintf(os.Stderr, "sandbox: %v\n", runSandboxShim())
+		os.Exit(127)
 	}
 
 	if err := run(); err != nil {
@@ -72,11 +70,7 @@ func run() error {
 
 	executor := newCommandExecutor(cfg.Security, log)
 
-	s := server.NewMCPServer(
-		cfg.Server.Name,
-		cfg.Server.Version,
-		server.WithToolCapabilities(false),
-	)
+	s := newServer(cfg, log)
 
 	if err := registerTools(s, cfg, executor, log); err != nil {
 		return fmt.Errorf("register tools: %w", err)
@@ -89,6 +83,17 @@ func run() error {
 	}
 
 	return nil
+}
+
+func newServer(cfg *Config, log zerolog.Logger) *server.MCPServer {
+	opts := []server.ServerOption{
+		server.WithToolCapabilities(false),
+		server.WithRecovery(),
+	}
+	if cfg.Security.AuditLog {
+		opts = append(opts, server.WithToolHandlerMiddleware(newAuditMiddleware(log)))
+	}
+	return server.NewMCPServer(cfg.Server.Name, cfg.Server.Version, opts...)
 }
 
 func registerTools(s *server.MCPServer, cfg *Config, executor *CommandExecutor, log zerolog.Logger) error {

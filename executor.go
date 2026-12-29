@@ -57,16 +57,16 @@ func (e *CommandExecutor) run(
 	defer cancel()
 
 	execArgv := argv
+	childEnv := secureChildEnv(argv[0])
 	if filepath.Base(argv[0]) == "git" {
+		overrideEnv, err := e.gitOverrideEnv(cmdCtx, argv, childEnv)
+		if err != nil {
+			return nil, err
+		}
 		execArgv = hardenGitArgv(argv)
+		childEnv = append(childEnv, overrideEnv...)
 	}
-
-	// The child env keys off the real target, so compute it before the sandbox
-	// wrapper replaces argv[0] with the server binary.
-	childEnv := secureChildEnv(execArgv[0])
-	if e.config.Sandbox && e.config.WorkingDirectory != "" {
-		execArgv = sandboxWrapArgv(e.config.WorkingDirectory, execArgv)
-	}
+	execArgv = e.sandboxArgv(execArgv)
 
 	e.logger.Debug().
 		Str("executable", execArgv[0]).
@@ -76,7 +76,7 @@ func (e *CommandExecutor) run(
 	cmd := exec.CommandContext(cmdCtx, execArgv[0], execArgv[1:]...)
 	cmd.Env = childEnv
 
-	result, err := e.runCommand(cmd, cancel, label, useBase64)
+	result, err := e.runCommand(cmdCtx, cmd, cancel, label, useBase64)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +115,7 @@ func (e *CommandExecutor) runShell(
 		Msg("Using legacy shell execution mode - vulnerable to injection attacks")
 	cmd := exec.CommandContext(cmdCtx, "bash", "-c", command)
 
-	result, err := e.runCommand(cmd, cancel, command, useBase64)
+	result, err := e.runCommand(cmdCtx, cmd, cancel, command, useBase64)
 	if err != nil {
 		return nil, err
 	}
@@ -123,19 +123,21 @@ func (e *CommandExecutor) runShell(
 	return e.finish(start, result, command), nil
 }
 
-// runCommand applies the shared process setup - working directory, run-as
-// user, capped output buffers, execution and exit-code/status mapping - to a
-// prepared *exec.Cmd. cancel is the cmd's own context cancel func, used to
-// stop the child promptly on output overflow.
-func (e *CommandExecutor) runCommand(
-	cmd *exec.Cmd,
-	cancel context.CancelFunc,
-	command string,
-	useBase64 bool,
-) (*ExecutionResult, error) {
+func (e *CommandExecutor) sandboxArgv(argv []string) []string {
+	if !e.config.Sandbox || e.config.WorkingDirectory == "" {
+		return argv
+	}
+	return sandboxWrapArgv(e.config.WorkingDirectory, argv)
+}
+
+// prepareCommand applies the process setup shared by every child: its own
+// process group, the working directory and the run-as user.
+func (e *CommandExecutor) prepareCommand(cmd *exec.Cmd) error {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
 	if e.config.WorkingDirectory != "" {
 		if err := os.MkdirAll(e.config.WorkingDirectory, 0o755); err != nil {
-			return nil, fmt.Errorf("create working directory %q: %w", e.config.WorkingDirectory, err)
+			return fmt.Errorf("create working directory %q: %w", e.config.WorkingDirectory, err)
 		}
 		cmd.Dir = e.config.WorkingDirectory
 		e.logger.Debug().
@@ -146,21 +148,19 @@ func (e *CommandExecutor) runCommand(
 	if e.config.RunAsUser != "" {
 		u, err := user.Lookup(e.config.RunAsUser)
 		if err != nil {
-			return nil, fmt.Errorf("resolve run-as user %q: %w", e.config.RunAsUser, err)
+			return fmt.Errorf("resolve run-as user %q: %w", e.config.RunAsUser, err)
 		}
 		uid, err := strconv.Atoi(u.Uid)
 		if err != nil {
-			return nil, fmt.Errorf("resolve run-as user %q: parse uid %q: %w", e.config.RunAsUser, u.Uid, err)
+			return fmt.Errorf("resolve run-as user %q: parse uid %q: %w", e.config.RunAsUser, u.Uid, err)
 		}
 		gid, err := strconv.Atoi(u.Gid)
 		if err != nil {
-			return nil, fmt.Errorf("resolve run-as user %q: parse gid %q: %w", e.config.RunAsUser, u.Gid, err)
+			return fmt.Errorf("resolve run-as user %q: parse gid %q: %w", e.config.RunAsUser, u.Gid, err)
 		}
-		cmd.SysProcAttr = &syscall.SysProcAttr{
-			Credential: &syscall.Credential{
-				Uid: uint32(uid),
-				Gid: uint32(gid),
-			},
+		cmd.SysProcAttr.Credential = &syscall.Credential{
+			Uid: uint32(uid),
+			Gid: uint32(gid),
 		}
 		e.logger.Debug().
 			Str("user", e.config.RunAsUser).
@@ -169,12 +169,43 @@ func (e *CommandExecutor) runCommand(
 			Msg("Set process credentials")
 	}
 
+	return nil
+}
+
+// runGroup runs cmd and kills its whole process group when ctx ends. Killing only
+// the direct child would leave its descendants holding the output pipes, and Wait
+// blocks until those close.
+func runGroup(ctx context.Context, cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	})
+	defer stop()
+	return cmd.Wait()
+}
+
+// runCommand runs a prepared *exec.Cmd with capped output buffers and maps its
+// exit code and status. cancel is the cmd's own context cancel func, used to
+// stop the child promptly on output overflow.
+func (e *CommandExecutor) runCommand(
+	ctx context.Context,
+	cmd *exec.Cmd,
+	cancel context.CancelFunc,
+	command string,
+	useBase64 bool,
+) (*ExecutionResult, error) {
+	if err := e.prepareCommand(cmd); err != nil {
+		return nil, err
+	}
+
 	stdoutBuf := &cappedBuffer{max: e.config.MaxOutputSize, cancel: cancel}
 	stderrBuf := &cappedBuffer{max: e.config.MaxOutputSize, cancel: cancel}
 	cmd.Stdout = stdoutBuf
 	cmd.Stderr = stderrBuf
 
-	err := cmd.Run()
+	err := runGroup(ctx, cmd)
 
 	if stdoutBuf.overflowed {
 		return nil, fmt.Errorf("stdout exceeds maximum size limit")
@@ -265,7 +296,9 @@ func (c *cappedBuffer) String() string { return c.buf.String() }
 // server's own environment is never inherited, so an allowlisted reader
 // (cat /proc/self/environ, env) cannot exfiltrate secrets the MCP client or a
 // loaded .env put there. git additionally gets its system and global config
-// neutralised; repo-local config is handled by hardenGitArgv.
+// neutralised and every transport disabled, so a partial clone cannot fetch a
+// missing object; repo-local config is handled by hardenGitArgv and
+// gitOverrideEnv.
 func secureChildEnv(executable string) []string {
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -276,6 +309,7 @@ func secureChildEnv(executable string) []string {
 		env = append(env,
 			"GIT_CONFIG_NOSYSTEM=1",
 			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_ALLOW_PROTOCOL=none",
 		)
 	}
 	return env
@@ -287,12 +321,24 @@ func secureChildEnv(executable string) []string {
 // command and is pinned to cat; core.hooksPath runs arbitrary programs on
 // checkout/commit/etc and is pinned to /dev/null so a hostile repository's
 // hooks never execute. The git argument policy rejects caller-supplied -c, so
-// these cannot be spoofed. Repo config an -c override cannot neutralise
-// (diff.external, per-path textconv drivers) is handled per-subcommand below.
+// these cannot be spoofed. The gpg programs run while signing or showing a
+// signature. maintenance.auto would start a gc, which has its own program hook.
+// safe.bareRepository=explicit stops git from treating a workspace that merely
+// contains HEAD, config, objects and refs as a repository: those are ordinary
+// files the client can write. Repo config an -c override cannot neutralise
+// (diff.external, per-path textconv drivers) is handled per-subcommand below, and
+// drivers named by the repository in gitOverrideEnv.
 var gitHardeningFlags = []string{
 	"-c", "core.fsmonitor=false",
 	"-c", "core.pager=cat",
 	"-c", "core.hooksPath=/dev/null",
+	"-c", "commit.gpgSign=false",
+	"-c", "gpg.program=false",
+	"-c", "gpg.openpgp.program=false",
+	"-c", "gpg.x509.program=false",
+	"-c", "gpg.ssh.program=false",
+	"-c", "maintenance.auto=false",
+	"-c", "safe.bareRepository=explicit",
 }
 
 // gitDiffSuppressionFlags maps a git subcommand that can run a repo-configured
@@ -302,12 +348,13 @@ var gitHardeningFlags = []string{
 // empty diff.external cannot be set via -c (it breaks diff instead), so the
 // per-subcommand --no-ext-diff flag is the only reliable off switch. blame
 // rejects --no-ext-diff and does not run an external diff, so it takes only
-// --no-textconv.
+// --no-textconv. --submodule=short keeps git from running a second diff, without
+// these flags, inside a submodule.
 var gitDiffSuppressionFlags = map[string][]string{
-	"log":         {"--no-ext-diff", "--no-textconv"},
-	"diff":        {"--no-ext-diff", "--no-textconv"},
-	"show":        {"--no-ext-diff", "--no-textconv"},
-	"whatchanged": {"--no-ext-diff", "--no-textconv"},
+	"log":         {"--no-ext-diff", "--no-textconv", "--submodule=short"},
+	"diff":        {"--no-ext-diff", "--no-textconv", "--submodule=short"},
+	"show":        {"--no-ext-diff", "--no-textconv", "--submodule=short"},
+	"whatchanged": {"--no-ext-diff", "--no-textconv", "--submodule=short"},
 	"blame":       {"--no-textconv"},
 }
 
