@@ -16,6 +16,8 @@ What secure mode guarantees:
 - **Path confinement.** Every path parameter (file tools and git tools alike)
   is resolved against `working_directory` with symlinks followed; a path that
   resolves outside it is rejected.
+- **One tool call at a time.** Calls are serialized, so one call cannot replace a
+  path that another call already checked.
 - **Git hardening.** Paths are passed to git after `--`, refs after
   `--end-of-options`, and a ref starting with `-` is rejected outright. Git
   runs with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`,
@@ -56,6 +58,9 @@ What secure mode does **not** guarantee:
   and it is absent outside Linux. Real containment comes from the deployment:
   run the provided Docker image (non-root), ideally with a read-only rootfs,
   dropped capabilities and no network, or an equivalent OS-level sandbox.
+- **Other processes can race the path checks.** A process outside mcp-shell, or
+  one that a script leaves in the background, can change the workspace between a
+  check and its use.
 - `run_script` executes the operator's own configured argv as-is. mcp-shell
   does not vet that argv; whatever the operator put there is what runs.
 - `MCP_SHELL_ALLOW_UNSAFE=1` disables secure mode entirely by explicit opt-in

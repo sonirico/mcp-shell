@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"sync"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -93,7 +95,25 @@ func newServer(cfg *Config, log zerolog.Logger) *server.MCPServer {
 	if cfg.Security.AuditLog {
 		opts = append(opts, server.WithToolHandlerMiddleware(newAuditMiddleware(log)))
 	}
+	if cfg.Security.Enabled {
+		opts = append(opts, server.WithToolHandlerMiddleware(newSerialMiddleware()))
+	}
 	return server.NewMCPServer(cfg.Server.Name, cfg.Server.Version, opts...)
+}
+
+// newSerialMiddleware runs tool calls one at a time. Path checks and the
+// operation they protect are separate steps, so a concurrent git_switch or move
+// could replace a checked directory with a symlink out of the workspace.
+func newSerialMiddleware() server.ToolHandlerMiddleware {
+	var mu sync.Mutex
+
+	return func(next server.ToolHandlerFunc) server.ToolHandlerFunc {
+		return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return next(ctx, req)
+		}
+	}
 }
 
 func registerTools(s *server.MCPServer, cfg *Config, executor *CommandExecutor, log zerolog.Logger) error {

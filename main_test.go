@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -156,6 +158,39 @@ func TestNewServer(t *testing.T) {
 			func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) { panic("boom") })
 
 		assert.Contains(t, response, "boom")
+	})
+
+	t.Run("secure mode runs one tool at a time", func(t *testing.T) {
+		var entered atomic.Int32
+		bothEntered := make(chan struct{})
+		s := newServer(&Config{Security: SecurityConfig{Enabled: true}}, zerolog.Nop())
+		s.AddTool(mcp.NewTool("probe"), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if entered.Add(1) == 2 {
+				close(bothEntered)
+			}
+			defer entered.Add(-1)
+			select {
+			case <-bothEntered:
+			case <-time.After(200 * time.Millisecond):
+			}
+			return succeed(ctx, req)
+		})
+
+		var calls sync.WaitGroup
+		for range 2 {
+			calls.Go(func() {
+				s.HandleMessage(context.Background(), json.RawMessage(
+					`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"probe"}}`,
+				))
+			})
+		}
+		calls.Wait()
+
+		select {
+		case <-bothEntered:
+			t.Fatal("two tool calls overlapped")
+		default:
+		}
 	})
 
 	t.Run("audit_log records the call without file contents", func(t *testing.T) {
